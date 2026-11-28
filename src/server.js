@@ -38,11 +38,17 @@ const server = http.createServer((req, res) => {
       return;
     }
     getPool()
-      .query('SELECT current_user AS db_user, (SELECT count(*) FROM notes)::int AS notes')
+      .query(`SELECT current_user AS db_user,
+                     (SELECT count(*) FROM notes)::int AS notes,
+                     COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false) AS tls,
+                     (current_setting('rds.force_ssl', true) IS NOT NULL
+                      OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rds_superuser')) AS managed`)
       .then((r) => sendJson(res, 200, {
         status: 'ok',
         db_user: r.rows[0].db_user,
         notes: r.rows[0].notes,
+        tls: r.rows[0].tls,
+        managed: r.rows[0].managed,
         secret_version: process.env.DB_SECRET_VERSION || 'unknown',
       }))
       .catch((err) => sendJson(res, 503, { status: 'error', error: err.code || 'db_error' }));
