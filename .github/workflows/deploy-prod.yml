@@ -14,12 +14,23 @@ jobs:
     environment: production
     env:
       AWS_REGION: eu-central-1
-      SECRET_PARAM: /gha-ci-lab/prod/db/app_password
+      SECRET_PARAM: ${{ vars.DB_SECRET_PARAM || '/gha-ci-lab/prod/db/app_password' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Write deploy env file
-        run: echo "IMAGE_TAG=${{ inputs.image_tag }}" > deploy/.env
+        run: |
+          {
+            echo "IMAGE_TAG=${{ inputs.image_tag }}"
+            echo "PGHOST=${{ vars.DB_HOST || 'gha-postgres' }}"
+            echo "PGSSLMODE=${{ vars.DB_SSLMODE || 'disable' }}"
+          } > deploy/.env
+
+      - name: Fetch RDS CA bundle
+        run: |
+          install -d -m 755 "$HOME/rds-ca"
+          curl -fsSLo "$HOME/rds-ca/eu-central-1-bundle.pem" \
+            https://truststore.pki.rds.amazonaws.com/eu-central-1/eu-central-1-bundle.pem
 
       - name: Fetch runtime secret from SSM Parameter Store
         run: |

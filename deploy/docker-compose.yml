@@ -7,12 +7,16 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       PORT: "3000"
-      PGHOST: gha-postgres
+      PGHOST: ${PGHOST:-gha-postgres}
       PGPORT: "5432"
       PGUSER: notes_app
       PGDATABASE: notes
+      PGSSLMODE: ${PGSSLMODE:-disable}
       PGPASSWORD_FILE: /run/secrets/db_app_password
+      NODE_EXTRA_CA_CERTS: /etc/ssl/rds/ca.pem
       DB_SECRET_VERSION: ${DB_SECRET_VERSION:-unknown}
+    volumes:
+      - ${HOME}/rds-ca/eu-central-1-bundle.pem:/etc/ssl/rds/ca.pem:ro
     secrets:
       - db_app_password
     networks:
@@ -20,7 +24,7 @@ services:
 
 secrets:
   db_app_password:
-    file: ${HOME}/app-secrets/db_app_password  
+    file: ${HOME}/app-secrets/db_app_password
 
 networks:
   dbnet:
