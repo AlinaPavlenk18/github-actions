@@ -33,3 +33,37 @@ Integrity: every VM dump is checked with `pg_restore -l` right after creation an
      --restore-time <YYYY-MM-DDTHH:MM:SSZ> --db-instance-class db.t4g.micro \
      --db-subnet-group-name gha-ci-lab-db --vpc-security-group-ids sg-0e2f01352a42fb32d --no-publicly-accessible
    aws rds wait db-instance-available --db-instance-identifier gha-ci-lab-pg-restore
+   ```
+   If the source instance is gone, use `--source-dbi-resource-id` (automated backups retained) or restore from the latest snapshot (`restore-db-instance-from-db-snapshot`, also possible in eu-west-1 from the copy).
+3. Verify from the VM (TLS verify-full): row count and checksum of `notes`, plus the data that was lost.
+4. Switch the app: GitHub → Environments → `production` → `DB_HOST` = new endpoint → run *Deploy Production* (approval) → `/health/db` shows `status: ok`, `managed: true`.
+5. After the incident: rename or delete the old instance, re-enable backups on the new one (7 days on a paid plan; 1 day on Free Tier), update `/gha-ci-lab/prod/rds/endpoint` in SSM.
+
+## Restore runbook B: VM Postgres from the offsite dump
+
+Needs only the S3 object; works on any machine with Docker.
+
+1. Find the latest dump and its checksum (admin, CloudShell):
+   ```bash
+   aws s3 ls s3://gha-ci-lab-backups-880561240946-euw1/vm-postgres/ --recursive --region eu-west-1 | sort | tail -1
+   aws s3api head-object --bucket gha-ci-lab-backups-880561240946-euw1 --key <key> --region eu-west-1 --query Metadata.sha256
+   aws s3 presign s3://gha-ci-lab-backups-880561240946-euw1/<key> --expires-in 900 --region eu-west-1
+   ```
+2. Download, verify SHA-256, start a fresh `postgres:16-alpine` (user `app`, database `notes`), wait for `pg_isready`.
+3. `pg_restore -U app -d notes --no-owner --exit-on-error <dump>`.
+4. Verify: `SELECT count(*), md5(string_agg(id || ':' || body, ',' ORDER BY id)) FROM notes;` equals the value recorded before the incident (`101 | 380d37ade1ec3337b1764f9f7e06e874`).
+5. On a rebuilt VM: restore into the Compose stack from M08 (`~/db`), recreate role `notes_app` from SSM, redeploy the app.
+
+## Drill log
+
+| Date | Drill | Result | Measured |
+|---|---|---|---|
+| `2026-11-29` | VM DB: S3 dump → fresh container on a laptop | 101 rows, checksum `380d37ade1ec3337b1764f9f7e06e874` matches, SHA-256 matches | RTO `123 s` (includes Docker Desktop start) |
+| `2026-11-29` | RDS PITR to `2026-11-29T11:26:00Z` after `DROP TABLE dr_drill` (`11:27:46Z`) | Both `dr_drill` rows back, `notes` checksum matches (`101` rows) | Provisioning `23 min 55 s` (until `available`); total RTO `≈ 30 min` (incl. ~5 min est. app switch) |
+
+## Known gaps
+
+- VM database RPO is 6 h; continuous WAL archiving (pgBackRest, M08 + S3) would bring it to minutes.
+- RDS automated backup retention is capped at 1 day by the AWS Free Tier; upgrading the account plan allows the standard 7-day window.
+- RDS automated backups are in one region; the cross-region copy is a manual snapshot. For automatic offsite: RDS cross-region automated backup replication or AWS Backup copy jobs.
+- Restores require the RDS master password from SSM `/gha-ci-lab/admin/...`. If SSM is unavailable, use `aws rds modify-db-instance --master-user-password` on the restored instance.
