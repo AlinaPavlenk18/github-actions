@@ -1,0 +1,6 @@
+# crontab for user deploy on the prod VM (install: crontab deploy/db/backup.crontab)
+SHELL=/bin/bash
+BACKUP_BUCKET=gha-ci-lab-backups-880561240946-euw1
+BACKUP_REGION=eu-west-1
+# every 6 hours at :17 (UTC on the VM) -> RPO for the VM database <= 6 h
+17 */6 * * * /home/deploy/db/backup.sh >> /home/deploy/db/backups/backup.log 2>&1
