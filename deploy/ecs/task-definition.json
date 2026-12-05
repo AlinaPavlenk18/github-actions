@@ -14,6 +14,13 @@
       "portMappings": [{ "containerPort": 3000, "protocol": "tcp" }],
       "environment": [{ "name": "PORT", "value": "3000" }],
       "readonlyRootFilesystem": true,
+      "healthCheck": {
+        "command": ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"],
+        "interval": 10,
+        "timeout": 3,
+        "retries": 3,
+        "startPeriod": 15
+      },
       "logConfiguration": {
         "logDriver": "awslogs",
         "options": {
