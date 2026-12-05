@@ -55,7 +55,7 @@ done
 
 Expected within 1–3 minutes: Sentry issue with 10 events, email "ALARM: gha-ci-lab-5xx-spike", dashboard spike; later email "OK".
 
-Last test: `2026-12-05 21:24 UTC` · ALARM received `21:25 UTC` · OK received `<HH:MM UTC>` · Sentry issue <https://alina-pavlenko.sentry.io/issues/166040053/>.
+Last test: `2026-12-05 21:39 UTC` · ALARM received `21:40 UTC` · OK received `21:45 UTC` · Sentry issue <https://alina-pavlenko.sentry.io/issues/166040053/>.
 
 ## Useful Logs Insights queries (group `/gha-ci-lab/app`)
 
