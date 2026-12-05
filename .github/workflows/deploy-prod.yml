@@ -8,6 +8,10 @@ on:
         required: true
         default: 'latest'
 
+concurrency:
+  group: prod-vm
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: [self-hosted, prod-app]
@@ -46,15 +50,13 @@ jobs:
           echo "DB_SECRET_VERSION=$VER" >> deploy/.env
           echo "Fetched $SECRET_PARAM (version $VER)"
 
-      - name: Pull and start app
+      - name: Blue/green deploy (health → readiness → smoke gates, auto-rollback)
         working-directory: deploy
-        run: |
-          docker compose pull
-          docker compose up -d --force-recreate
-          docker compose ps
+        env:
+          PUBLIC_URL: https://app.alina-test.pp.ua
+        run: ./bluegreen.sh deploy "${{ inputs.image_tag }}"
 
-      - name: Smoke check
-        run: |
-          sleep 3
-          curl -fsS http://127.0.0.1:3000/health
-          curl -fsS http://127.0.0.1:3000/health/db
+      - name: Deployment status
+        if: always()
+        working-directory: deploy
+        run: ./bluegreen.sh status
