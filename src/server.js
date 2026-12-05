@@ -2,6 +2,16 @@ const http = require('http');
 const { Pool } = require('pg');
 const { isPalindrome } = require('./textUtils.js');
 const { readSecret } = require('./config.js');
+const Sentry = require('@sentry/node');
+
+if (process.env.SENTRY_DSN) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    environment: process.env.SENTRY_ENVIRONMENT || 'production',
+    release: process.env.APP_VERSION,
+    tracesSampleRate: 0,
+  });
+}
 
 const port = process.env.PORT || 3000;
 
@@ -26,9 +36,33 @@ function sendJson(res, code, body) {
   res.end(JSON.stringify(body));
 }
 
+function logRequest(req, res) {
+  const t0 = process.hrtime.bigint();
+  res.on('finish', () => {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    console.log(JSON.stringify({
+      ts: new Date().toISOString(),
+      level: res.statusCode >= 500 ? 'error' : 'info',
+      msg: 'request',
+      method: req.method,
+      path: req.url.split('?')[0],
+      status: res.statusCode,
+      duration_ms: Math.round(ms * 10) / 10,
+      color: process.env.COLOR || 'unknown',
+    }));
+  });
+}
+
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
-    sendJson(res, 200, { status: 'ok' });
+  if (req.url !== '/health') {
+    logRequest(req, res);
+  }
+
+  if (req.url === '/debug/error') {
+    const err = new Error('M16 test error: deliberate exception from /debug/error');
+    Sentry.captureException(err);
+    console.error(JSON.stringify({ ts: new Date().toISOString(), level: 'error', msg: err.message }));
+    sendJson(res, 500, { status: 'error', error: 'test_error' });
     return;
   }
 

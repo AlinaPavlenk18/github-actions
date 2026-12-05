@@ -28,6 +28,7 @@ jobs:
             echo "IMAGE_TAG=${{ inputs.image_tag }}"
             echo "PGHOST=${{ vars.DB_HOST || 'gha-postgres' }}"
             echo "PGSSLMODE=${{ vars.DB_SSLMODE || 'disable' }}"
+            echo "SENTRY_DSN=${{ vars.SENTRY_DSN }}"
           } > deploy/.env
 
       - name: Fetch RDS CA bundle
