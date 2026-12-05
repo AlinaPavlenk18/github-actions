@@ -1,10 +1,10 @@
 services:
   app:
     image: ghcr.io/alinapavlenk18/gha-ci-lab:${IMAGE_TAG:-latest}
-    container_name: gha-ci-lab-app
+    container_name: gha-ci-lab-app-${COLOR:?COLOR must be blue or green}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${APP_PORT:?APP_PORT is required}:3000"
     environment:
       PORT: "3000"
       PGHOST: ${PGHOST:-gha-postgres}
@@ -15,6 +15,14 @@ services:
       PGPASSWORD_FILE: /run/secrets/db_app_password
       NODE_EXTRA_CA_CERTS: /etc/ssl/rds/ca.pem
       DB_SECRET_VERSION: ${DB_SECRET_VERSION:-unknown}
+    # defined in compose so that older images without HEALTHCHECK get the same gate
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+      start_interval: 2s
     volumes:
       - ${HOME}/rds-ca/eu-central-1-bundle.pem:/etc/ssl/rds/ca.pem:ro
     secrets:

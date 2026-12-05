@@ -1,0 +1,26 @@
+name: Rollback Production
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: prod-vm
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: [self-hosted, prod-app]
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Switch traffic back to the previous colour
+        working-directory: deploy
+        env:
+          PUBLIC_URL: https://app.alina-test.pp.ua
+        run: ./bluegreen.sh rollback
+
+      - name: Deployment status
+        if: always()
+        working-directory: deploy
+        run: ./bluegreen.sh status
