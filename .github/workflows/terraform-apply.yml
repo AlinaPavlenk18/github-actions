@@ -1,0 +1,79 @@
+name: Terraform Apply
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'infra/staging/**'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'apply or destroy the staging stack'
+        type: choice
+        options: [ apply, destroy ]
+        default: apply
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-staging
+  cancel-in-progress: false
+
+env:
+  TF_DIR: infra/staging
+  AWS_REGION: eu-central-1
+
+jobs:
+  apply:
+    name: terraform ${{ inputs.action || 'apply' }} (staging)
+    runs-on: ubuntu-latest
+    environment:
+      name: iac
+      url: ${{ vars.STAGING_URL }}
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      ACTION: ${{ inputs.action || 'apply' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "^1.10.0"
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC, apply role)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform init -input=false
+
+      - name: terraform plan (${{ env.ACTION }})
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          EXTRA=""; [ "$ACTION" = "destroy" ] && EXTRA="-destroy"
+          terraform plan -input=false -no-color -lock-timeout=120s $EXTRA -out=tfplan
+
+      - name: terraform apply
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          START=$SECONDS
+          terraform apply -input=false -no-color -lock-timeout=120s tfplan
+          echo "terraform $ACTION finished in $((SECONDS-START))s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke check
+        if: env.ACTION == 'apply'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          URL=$(terraform output -raw url)
+          for i in $(seq 1 40); do
+            if curl -fsS -m 5 "$URL/health"; then echo; echo "OK: $URL is up" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::$URL/health not reachable after 10 minutes"; exit 1
