@@ -24,7 +24,9 @@ provider "aws" {
     tags = {
       Project     = "gha-ci-lab"
       Environment = var.environment
+      Owner       = var.owner
       ManagedBy   = "terraform"
+      ExpiresOn   = var.expires_on
       Repo        = "AlinaPavlenk18/github-actions//infra/staging"
     }
   }
