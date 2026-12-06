@@ -110,18 +110,18 @@ resource "aws_instance" "web" {
   })
 
   # Checkov CKV_AWS_79: require IMDSv2 (session tokens) for instance metadata
-  # metadata_options {
-  #   http_endpoint               = "enabled"
-  #   http_tokens                 = "required"
-  #   http_put_response_hop_limit = 1
-  # }
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
 
   # Checkov CKV_AWS_8: encrypt the root volume
-  # root_block_device {
-  #   volume_type = "gp3"
-  #   volume_size = 8
-  #   encrypted   = true
-  # }
+  root_block_device {
+    volume_type = "gp3"
+    volume_size = 8
+    encrypted   = true
+  }
 
   lifecycle {
     ignore_changes = [ami] # a new Ubuntu AMI must not replace the VM on every plan
