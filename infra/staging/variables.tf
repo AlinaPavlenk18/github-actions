@@ -33,3 +33,20 @@ variable "app_image" {
   type        = string
   default     = "ghcr.io/alinapavlenk18/gha-ci-lab:latest"
 }
+
+variable "owner" {
+  description = "Person responsible for this environment (cost attribution)"
+  type        = string
+  default     = "alina.pavlenko"
+}
+
+variable "expires_on" {
+  description = "Date after which this lab environment should be destroyed (YYYY-MM-DD)"
+  type        = string
+  default     = "2026-12-31"
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}$", var.expires_on))
+    error_message = "expires_on must be YYYY-MM-DD."
+  }
+}
