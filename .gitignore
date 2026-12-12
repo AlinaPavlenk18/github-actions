@@ -8,4 +8,4 @@ dist/
 *.tfplan
 tfplan
 plan.txt
-crash.log
+crash.logtimings/
