@@ -1,0 +1,126 @@
+name: Next.js (container → VM + Azure)
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'nextjs-app/**', '.github/workflows/nextjs.yml' ]
+  pull_request:
+    branches: [ main ]
+    paths: [ 'nextjs-app/**', '.github/workflows/nextjs.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/alinapavlenk18/gha-ci-lab-nextjs
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: tag
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build image (local)
+        uses: docker/build-push-action@v7
+        with:
+          context: nextjs-app
+          load: true
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=nextjs
+          cache-to: type=gha,mode=max,scope=nextjs
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+          format: table
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Smoke test the image (SSG + SSR + ISR + API + middleware)
+        run: |
+          docker run -d --name nextjs-smoke -p 3000:3000 -e DEPLOY_TARGET=ci "$IMAGE:${{ steps.tag.outputs.tag }}"
+          for i in $(seq 1 30); do curl -fsS localhost:3000/api/health && break; sleep 1; done
+          curl -fsS localhost:3000/    | grep -q "Static page"
+          curl -fsS localhost:3000/ssr | grep -q "Server-side rendered"
+          curl -fsS localhost:3000/isr | grep -q "Incremental static regeneration"
+          curl -fsSI localhost:3000/ssr | grep -qi "x-rendered-by: nextjs-middleware"
+          curl -fsS localhost:3000/api/health | grep -q '"target":"ci"'
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs nextjs-smoke || true
+      - name: Remove test container
+        if: always()
+        run: docker rm -f nextjs-smoke || true
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push image
+        if: github.event_name != 'pull_request'
+        run: docker push "$IMAGE:${{ steps.tag.outputs.tag }}"
+
+  deploy-vm:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: [self-hosted, prod-app]
+    timeout-minutes: 10
+    environment:
+      name: nextjs-vm
+      url: https://next.lab.alina-test.pp.ua/ssr
+    concurrency:
+      group: nextjs-vm
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Deploy container
+        working-directory: nextjs-app/deploy
+        env:
+          IMAGE_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          docker compose pull
+          docker compose up -d
+          docker compose ps
+      - name: Smoke check (local + public HTTPS)
+        run: |
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3100/api/health && break; sleep 2; done
+          curl -fsS https://next.lab.alina-test.pp.ua/ssr | grep -q "aws-ec2-container"
+
+  deploy-azure:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: azure-nextjs
+      url: ${{ vars.APP_URL }}/ssr
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy container to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          images: ${{ env.IMAGE }}:${{ needs.build.outputs.tag }}
+      - name: Smoke check
+        run: |
+          curl -fsS --retry 18 --retry-delay 10 --retry-all-errors "${{ vars.APP_URL }}/api/health"
+          curl -fsS "${{ vars.APP_URL }}/ssr" | grep -q "azure-app-service"
