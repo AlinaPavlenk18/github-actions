@@ -1,0 +1,11 @@
+name: gha-nextjs
+services:
+  web:
+    image: ghcr.io/alinapavlenk18/gha-ci-lab-nextjs:${IMAGE_TAG:-latest}
+    container_name: gha-nextjs
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3000"
+    environment:
+      DEPLOY_TARGET: aws-ec2-container (VM path, DigitalOcean-equivalent)
+    mem_limit: 300m
