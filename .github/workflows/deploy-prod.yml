@@ -4,18 +4,71 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: 'Image tag to deploy (e.g. latest, v1.1.0, sha-abc1234)'
+        description: 'Immutable image tag built from main: sha-xxxxxxx or vX.Y.Z'
         required: true
-        default: 'latest'
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: prod-vm
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Release preflight (no secrets, before approval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image_ref: ${{ steps.check.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to GHCR (read-only, to resolve the image digest)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate tag, provenance and image
+        id: check
+        env:
+          TAG: ${{ inputs.image_tag }}
+          IMAGE: ghcr.io/alinapavlenk18/gha-ci-lab
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^(sha-[0-9a-f]{7,40}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::'$TAG' is not allowed. Use an immutable tag: sha-xxxxxxx or vX.Y.Z (never latest)."; exit 1
+          fi
+          case "$TAG" in
+            sha-*) COMMIT=$(git rev-parse --verify --quiet "${TAG#sha-}^{commit}") || { echo "::error::commit ${TAG#sha-} not found"; exit 1; } ;;
+            v*)    COMMIT=$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}") || { echo "::error::git tag $TAG not found"; exit 1; } ;;
+          esac
+          git merge-base --is-ancestor "$COMMIT" origin/main \
+            || { echo "::error::$TAG ($COMMIT) was not built from main"; exit 1; }
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE:$TAG" | awk '/^Digest:/ {print $2; exit}') || true
+          [ -n "$DIGEST" ] || { echo "::error::image $IMAGE:$TAG not found in the registry"; exit 1; }
+          echo "image_ref=$TAG@$DIGEST" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release preflight"
+            echo "- tag: \`$TAG\`"
+            echo "- commit: \`$COMMIT\` (on main)"
+            echo "- image digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
+    needs: preflight
     runs-on: [self-hosted, prod-app]
     environment: production
+    timeout-minutes: 20
     outputs:
       started_at: ${{ steps.start.outputs.started_at }}
     env:
@@ -26,12 +79,16 @@ jobs:
         id: start
         run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Write deploy env file
+        env:
+          IMAGE_REF: ${{ needs.preflight.outputs.image_ref }}
         run: |
           {
-            echo "IMAGE_TAG=${{ inputs.image_tag }}"
+            echo "IMAGE_TAG=$IMAGE_REF"
             echo "PGHOST=${{ vars.DB_HOST || 'gha-postgres' }}"
             echo "PGSSLMODE=${{ vars.DB_SSLMODE || 'disable' }}"
             echo "SENTRY_DSN=${{ vars.SENTRY_DSN }}"
@@ -61,7 +118,8 @@ jobs:
         working-directory: deploy
         env:
           PUBLIC_URL: https://app.alina-test.pp.ua
-        run: ./bluegreen.sh deploy "${{ inputs.image_tag }}"
+          IMAGE_REF: ${{ needs.preflight.outputs.image_ref }}
+        run: ./bluegreen.sh deploy "$IMAGE_REF"
 
       - name: Deployment status
         if: always()

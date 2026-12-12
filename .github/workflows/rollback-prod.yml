@@ -3,6 +3,9 @@ name: Rollback Production
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: prod-vm
   cancel-in-progress: false
@@ -11,6 +14,7 @@ jobs:
   rollback:
     runs-on: [self-hosted, prod-app]
     environment: production
+    timeout-minutes: 10
     outputs:
       started_at: ${{ steps.start.outputs.started_at }}
     steps:
@@ -18,7 +22,9 @@ jobs:
         id: start
         run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Switch traffic back to the previous colour
         working-directory: deploy
