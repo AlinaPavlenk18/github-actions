@@ -16,10 +16,16 @@ jobs:
   deploy:
     runs-on: [self-hosted, prod-app]
     environment: production
+    outputs:
+      started_at: ${{ steps.start.outputs.started_at }}
     env:
       AWS_REGION: eu-central-1
       SECRET_PARAM: ${{ vars.DB_SECRET_PARAM || '/gha-ci-lab/prod/db/app_password' }}
     steps:
+      - name: Mark start
+        id: start
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v7
 
       - name: Write deploy env file
@@ -61,3 +67,16 @@ jobs:
         if: always()
         working-directory: deploy
         run: ./bluegreen.sh status
+
+  notify:
+    needs: deploy
+    if: always()
+    uses: ./.github/workflows/notify-deploy.yml
+    secrets: inherit
+    with:
+      kind: deploy
+      environment: production
+      result: ${{ needs.deploy.result }}
+      image_tag: ${{ inputs.image_tag }}
+      started_at: ${{ needs.deploy.outputs.started_at }}
+      app_url: https://app.alina-test.pp.ua

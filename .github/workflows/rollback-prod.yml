@@ -11,8 +11,14 @@ jobs:
   rollback:
     runs-on: [self-hosted, prod-app]
     environment: production
+    outputs:
+      started_at: ${{ steps.start.outputs.started_at }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Mark start
+        id: start
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
 
       - name: Switch traffic back to the previous colour
         working-directory: deploy
@@ -24,3 +30,15 @@ jobs:
         if: always()
         working-directory: deploy
         run: ./bluegreen.sh status
+
+  notify:
+    needs: rollback
+    if: always()
+    uses: ./.github/workflows/notify-deploy.yml
+    secrets: inherit
+    with:
+      kind: rollback
+      environment: production
+      result: ${{ needs.rollback.result }}
+      started_at: ${{ needs.rollback.outputs.started_at }}
+      app_url: https://app.alina-test.pp.ua
