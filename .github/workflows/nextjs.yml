@@ -47,7 +47,7 @@ jobs:
           exit-code: '1'
       - name: Smoke test the image (SSG + SSR + ISR + API + middleware)
         run: |
-          docker run -d --name t -p 3000:3000 -e DEPLOY_TARGET=ci "$IMAGE:${{ steps.tag.outputs.tag }}"
+          docker run -d --name nextjs-smoke -p 3000:3000 -e DEPLOY_TARGET=ci "$IMAGE:${{ steps.tag.outputs.tag }}"
           for i in $(seq 1 30); do curl -fsS localhost:3000/api/health && break; sleep 1; done
           curl -fsS localhost:3000/    | grep -q "Static page"
           curl -fsS localhost:3000/ssr | grep -q "Server-side rendered"
@@ -56,10 +56,10 @@ jobs:
           curl -fsS localhost:3000/api/health | grep -q '"target":"ci"'
       - name: Container logs on failure
         if: failure()
-        run: docker logs t || true
+        run: docker logs nextjs-smoke || true
       - name: Remove test container
         if: always()
-        run: docker rm -f t || true
+        run: docker rm -f nextjs-smoke || true
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
