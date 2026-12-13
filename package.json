@@ -14,7 +14,7 @@
     "globals": "^17.14.0"
   },
   "dependencies": {
-    "@sentry/node": "^11.23.0",
+    "@sentry/node": "^11.25.0",
     "pg": "^8.23.1"
   }
 }
