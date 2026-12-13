@@ -1,0 +1,190 @@
+name: Notify deployment
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: deploy | rollback
+        type: string
+        required: true
+      environment:
+        type: string
+        required: true
+      result:
+        description: needs.<job>.result of the deploy job
+        type: string
+        required: true
+      image_tag:
+        type: string
+        required: false
+        default: ''
+      started_at:
+        description: epoch seconds when the deploy job started
+        type: string
+        required: false
+        default: ''
+      app_url:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: notify
+    steps:
+      - name: Collect deployment facts
+        id: facts
+        env:
+          RESULT: ${{ inputs.result }}
+          TAG: ${{ inputs.image_tag }}
+          STARTED: ${{ inputs.started_at }}
+          APP_URL: ${{ inputs.app_url }}
+        run: |
+          set -euo pipefail
+          case "$RESULT" in
+            success)   STATUS=success;   EMOJI=":white_check_mark:"; COLOR="#2EB67D" ;;
+            failure)   STATUS=failure;   EMOJI=":x:";                COLOR="#E01E5A" ;;
+            cancelled) STATUS=cancelled; EMOJI=":no_entry_sign:";    COLOR="#9E9E9E" ;;
+            *)         STATUS="$RESULT"; EMOJI=":grey_question:";    COLOR="#9E9E9E" ;;
+          esac
+          # the deployed commit comes from the image tag (sha-xxxxxxx); otherwise use the workflow commit
+          if [[ "$TAG" =~ ^sha-([0-9a-f]{7,40})$ ]]; then COMMIT="${BASH_REMATCH[1]}"; else COMMIT="${GITHUB_SHA::7}"; fi
+          STARTED="${STARTED:-0}"; NOW=$(date +%s)
+          DURATION=0; [ "$STARTED" -gt 0 ] && DURATION=$((NOW - STARTED))
+          # what is actually serving traffic right now (actionable after a failure)
+          LIVE=$(curl -fsS -m 10 "$APP_URL/" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true)
+          {
+            echo "status=$STATUS"
+            echo "emoji=$EMOJI"
+            echo "color=$COLOR"
+            echo "commit=$COMMIT"
+            echo "commit_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT"
+            echo "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "duration=$DURATION"
+            echo "live=${LIVE:0:7}"
+            echo "now=$(date -u +%FT%TZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write deployment log entry to Notion
+        id: notion
+        continue-on-error: true
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          DB_ID: ${{ vars.NOTION_DEPLOY_DB_ID }}
+          KIND: ${{ inputs.kind }}
+          ENV_NAME: ${{ inputs.environment }}
+          TAG: ${{ inputs.image_tag }}
+          APP_URL: ${{ inputs.app_url }}
+          ACTOR: ${{ github.actor }}
+          STATUS: ${{ steps.facts.outputs.status }}
+          COMMIT_URL: ${{ steps.facts.outputs.commit_url }}
+          RUN_URL: ${{ steps.facts.outputs.run_url }}
+          LIVE: ${{ steps.facts.outputs.live }}
+          DURATION: ${{ steps.facts.outputs.duration }}
+          NOW: ${{ steps.facts.outputs.now }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NOTION_TOKEN:-}" ] || [ -z "${DB_ID:-}" ]; then echo "::warning::Notion is not configured"; exit 0; fi
+          H=(-H "Authorization: Bearer $NOTION_TOKEN" -H "Notion-Version: 2025-09-03" -H "Content-Type: application/json")
+
+          # since API 2025-09-03 rows belong to a data source inside the database
+          DS_ID=$(curl -sS "${H[@]}" "https://api.notion.com/v1/databases/$DB_ID" | jq -r '.data_sources[0].id // empty')
+          [ -n "$DS_ID" ] || { echo "::error::Database not found or not shared with the integration"; exit 1; }
+
+          TITLE="${KIND} ${TAG:-n/a} → ${ENV_NAME} · ${STATUS}"
+          BODY=$(jq -n \
+            --arg ds "$DS_ID" --arg title "$TITLE" --arg status "$STATUS" --arg kind "$KIND" --arg env "$ENV_NAME" \
+            --arg tag "${TAG:--}" --arg commit_url "$COMMIT_URL" --arg actor "$ACTOR" --arg run_url "$RUN_URL" \
+            --arg app_url "$APP_URL" --arg live "${LIVE:--}" --argjson duration "${DURATION:-0}" --arg now "$NOW" '{
+              parent: { type: "data_source_id", data_source_id: $ds },
+              properties: {
+                "Name":         { title: [ { text: { content: $title } } ] },
+                "Status":       { select: { name: $status } },
+                "Kind":         { select: { name: $kind } },
+                "Environment":  { select: { name: $env } },
+                "Service":      { select: { name: "gha-ci-lab" } },
+                "Image tag":    { rich_text: [ { text: { content: $tag } } ] },
+                "Commit":       { url: $commit_url },
+                "Actor":        { rich_text: [ { text: { content: $actor } } ] },
+                "Run":          { url: $run_url },
+                "App URL":      { url: $app_url },
+                "Live version": { rich_text: [ { text: { content: $live } } ] },
+                "Duration (s)": { number: $duration },
+                "Deployed at":  { date: { start: $now } }
+              },
+              children: [
+                { object: "block", type: "paragraph", paragraph: { rich_text: [
+                  { text: { content: "Created automatically by GitHub Actions. Run: " } },
+                  { text: { content: $run_url, link: { url: $run_url } } } ] } }
+              ]
+            }')
+
+          RESP=$(curl -sS -X POST "${H[@]}" https://api.notion.com/v1/pages -d "$BODY" -w $'\n%{http_code}')
+          CODE=${RESP##*$'\n'}; RESP=${RESP%$'\n'*}
+          if [ "$CODE" != "200" ]; then echo "::error::Notion API $CODE: $(jq -r '.message // "unknown error"' <<<"$RESP")"; exit 1; fi
+          URL=$(jq -r '.url' <<<"$RESP")
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Notion entry: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Post to Slack
+        continue-on-error: true
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          KIND: ${{ inputs.kind }}
+          ENV_NAME: ${{ inputs.environment }}
+          TAG: ${{ inputs.image_tag }}
+          APP_URL: ${{ inputs.app_url }}
+          ACTOR: ${{ github.actor }}
+          STATUS: ${{ steps.facts.outputs.status }}
+          EMOJI: ${{ steps.facts.outputs.emoji }}
+          COLOR: ${{ steps.facts.outputs.color }}
+          COMMIT: ${{ steps.facts.outputs.commit }}
+          COMMIT_URL: ${{ steps.facts.outputs.commit_url }}
+          RUN_URL: ${{ steps.facts.outputs.run_url }}
+          LIVE: ${{ steps.facts.outputs.live }}
+          DURATION: ${{ steps.facts.outputs.duration }}
+          NOTION_URL: ${{ steps.notion.outputs.url }}
+          RUNBOOK_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/docs/rollback-runbook.md
+        run: |
+          set -euo pipefail
+          [ -n "${SLACK_WEBHOOK_URL:-}" ] || { echo "::warning::Slack is not configured"; exit 0; }
+          PAYLOAD=$(jq -n \
+            --arg kind "$KIND" --arg env "$ENV_NAME" --arg tag "${TAG:--}" --arg app_url "$APP_URL" --arg actor "$ACTOR" \
+            --arg status "$STATUS" --arg emoji "$EMOJI" --arg color "$COLOR" --arg commit "$COMMIT" \
+            --arg commit_url "$COMMIT_URL" --arg run_url "$RUN_URL" --arg live "${LIVE:-unknown}" \
+            --arg duration "$DURATION" --arg notion_url "${NOTION_URL:-}" --arg runbook "$RUNBOOK_URL" \
+            --arg repo "$GITHUB_REPOSITORY" --arg run_no "$GITHUB_RUN_NUMBER" '{
+              text: "\($emoji) \($kind) \($tag) to \($env): \($status)",
+              attachments: [ {
+                color: $color,
+                blocks: ([
+                  { type: "section", text: { type: "mrkdwn",
+                    text: "\($emoji) *\($kind | ascii_upcase) \($status | ascii_upcase)* · *\($env)*" } },
+                  { type: "section", fields: [
+                    { type: "mrkdwn", text: "*Environment*\n\($env)" },
+                    { type: "mrkdwn", text: "*Actor*\n\($actor)" },
+                    { type: "mrkdwn", text: "*Image tag*\n`\($tag)`" },
+                    { type: "mrkdwn", text: "*Commit*\n<\($commit_url)|\($commit)>" },
+                    { type: "mrkdwn", text: "*Live now*\n`\($live)`" },
+                    { type: "mrkdwn", text: "*Duration*\n\($duration) s" } ] }
+                ]
+                + (if $status == "failure" then [
+                    { type: "section", text: { type: "mrkdwn",
+                      text: ":rotating_light: Production keeps serving `\($live)`. Check the run; if users are affected use *Rollback Production* (<\($runbook)|runbook>)." } } ]
+                  else [] end)
+                + [
+                  { type: "actions", elements: ([
+                      { type: "button", text: { type: "plain_text", text: "Open app" }, url: $app_url },
+                      { type: "button", text: { type: "plain_text", text: "Workflow run" }, url: $run_url } ]
+                    + (if $notion_url != "" then [ { type: "button", text: { type: "plain_text", text: "Deployment log" }, url: $notion_url } ] else [] end)) },
+                  { type: "context", elements: [ { type: "mrkdwn", text: "\($repo) · run #\($run_no)" } ] }
+                ])
+              } ]
+            }')
+          CODE=$(curl -sS -o /tmp/slack.out -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL")
+          if [ "$CODE" != "200" ]; then echo "::error::Slack webhook returned $CODE: $(cat /tmp/slack.out)"; exit 1; fi
+          echo "Slack: message posted" | tee -a "$GITHUB_STEP_SUMMARY"
