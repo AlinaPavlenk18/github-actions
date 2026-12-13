@@ -1,3 +1,12 @@
 node_modules/
 dist/
 .env
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.txt
+crash.log
+timings/

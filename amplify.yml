@@ -1,0 +1,22 @@
+version: 1
+applications:
+  - appRoot: nextjs-app
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - nvm use 22 || nvm install 22
+            - npm ci
+        build:
+          commands:
+            # Amplify env vars exist only at build time; write them to .env.production for the SSR runtime
+            - env | grep -E '^DEPLOY_TARGET=' >> .env.production || true
+            - npm run build
+      artifacts:
+        baseDirectory: .next
+        files:
+          - '**/*'
+      cache:
+        paths:
+          - node_modules/**/*
+          - .next/cache/**/*
