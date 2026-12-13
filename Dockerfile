@@ -2,15 +2,16 @@ FROM node:26-alpine AS build
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci
+# build only copies sources into dist/: no dependencies needed in this stage
+COPY package.json ./
 
+# M04 demo: a BuildKit secret is visible only inside this RUN step (no-op when no secret is passed)
 RUN --mount=type=secret,id=npm_token \
     if [ -f /run/secrets/npm_token ]; then \
       echo "Secret is available during this RUN step only (not persisted)"; \
     fi
 
-COPY . .
+COPY src ./src
 RUN npm run build
 
 FROM node:26-alpine AS runtime

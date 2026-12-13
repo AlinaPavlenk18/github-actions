@@ -9,3 +9,4 @@ dist/
 tfplan
 plan.txt
 crash.log
+timings/

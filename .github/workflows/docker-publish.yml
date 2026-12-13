@@ -7,81 +7,42 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE_NAME: gha-ci-lab
 
 jobs:
   docker-build-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - name: Build image (local only)
-        uses: docker/build-push-action@v7
+      - name: Dockerfile build checks
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          load: true
-          push: false
-          tags: local-scan-image:${{ github.sha }}
-          build-args: |
-            APP_VERSION=${{ github.sha }}
-          secrets: |
-            npm_token=${{ secrets.DOCKERHUB_TOKEN }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Generate SBOM
-        uses: anchore/sbom-action@v0
-        with:
-          image: local-scan-image:${{ github.sha }}
-          format: spdx-json
-          output-file: sbom.spdx.json
-          artifact-name: sbom-${{ env.IMAGE_NAME }}.spdx.json
-
-      - name: Trivy report (warn only)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: local-scan-image:${{ github.sha }}
-          format: table
-          severity: 'MEDIUM,HIGH,CRITICAL'
-          exit-code: '0'
-
-      - name: Trivy gate (block on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: local-scan-image:${{ github.sha }}
-          format: table
-          severity: 'CRITICAL,HIGH'
-          ignore-unfixed: true
-          exit-code: '1'
-
-      - name: Log in to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          call: check
 
       - name: Extract metadata (tags, labels)
-        if: github.event_name != 'pull_request'
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: |
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
@@ -90,18 +51,79 @@ jobs:
             type=sha,format=short
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
+            type=ref,event=pr
 
-      - name: Push image
-        if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v7
+      - name: Build once (this exact image is scanned and pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          push: true
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             APP_VERSION=${{ github.sha }}
-          secrets: |
-            npm_token=${{ secrets.DOCKERHUB_TOKEN }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=gha-ci-lab
+          cache-to: type=gha,mode=max,scope=gha-ci-lab
+
+      - name: Select image reference for scanning
+        id: ref
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: echo "image=$(head -n1 <<<"$TAGS")" >> "$GITHUB_OUTPUT"
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          image: ${{ steps.ref.outputs.image }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          artifact-name: sbom-${{ env.IMAGE_NAME }}.spdx.json
+
+      - name: Trivy report (warn only)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.ref.outputs.image }}
+          format: table
+          severity: 'MEDIUM,HIGH,CRITICAL'
+          exit-code: '0'
+
+      - name: Trivy gate (block on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.ref.outputs.image }}
+          format: table
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the scanned image (no rebuild)
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then docker push --quiet "$tag"; fi
+          done <<<"$TAGS"
+          {
+            echo "### Published image"
+            echo '```'
+            docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$(head -n1 <<<"$TAGS")"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
